@@ -445,12 +445,32 @@ var _ = Describe("S3 Helpers", func() {
 		It("Should mount PVC read-write so fsGroup can apply ownership", func() {
 			cronJob := buildBackupCronJob(instance, creds, "myinst-s3-credentials")
 			container := cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers[0]
-			Expect(container.VolumeMounts).To(HaveLen(1))
+			Expect(container.VolumeMounts).To(HaveLen(2))
 			Expect(container.VolumeMounts[0].ReadOnly).To(BeFalse())
 			Expect(container.VolumeMounts[0].MountPath).To(Equal("/data"))
+			Expect(container.VolumeMounts[1].MountPath).To(Equal("/backup-tmp"))
+			Expect(container.VolumeMounts[1].ReadOnly).To(BeTrue())
 
 			vol := cronJob.Spec.JobTemplate.Spec.Template.Spec.Volumes[0]
 			Expect(vol.PersistentVolumeClaim.ReadOnly).To(BeFalse())
+		})
+
+		It("Should snapshot sqlite DBs in an init container before syncing", func() {
+			cronJob := buildBackupCronJob(instance, creds, "myinst-s3-credentials")
+			podSpec := cronJob.Spec.JobTemplate.Spec.Template.Spec
+			Expect(podSpec.InitContainers).To(HaveLen(1))
+			init := podSpec.InitContainers[0]
+			Expect(init.Name).To(Equal("sqlite-snapshot"))
+			Expect(init.Command[0]).To(Equal("python3"))
+			Expect(init.Command[2]).To(ContainSubstring("sqlite3.connect"))
+			Expect(init.Command[2]).To(ContainSubstring("integrity_check"))
+			Expect(init.Command[2]).To(ContainSubstring("/backup-tmp"))
+			// the rclone sync excludes live sqlite sidecar files and deletes
+			// stale ones left in the remote by older backup runs
+			cmd := podSpec.Containers[0].Command[2]
+			Expect(cmd).To(ContainSubstring("--exclude \"**-wal\""))
+			Expect(cmd).To(ContainSubstring("rclone delete"))
+			Expect(cmd).To(ContainSubstring("rclone copy /backup-tmp/"))
 		})
 
 		It("Should set pod affinity for co-location with StatefulSet pod", func() {
