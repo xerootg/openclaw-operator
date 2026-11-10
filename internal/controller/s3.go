@@ -55,6 +55,46 @@ const (
 	LabelManagedBy = "app.kubernetes.io/managed-by"
 )
 
+// sqliteSnapshotScript produces consistent copies of every SQLite database on
+// the data PVC into /backup-tmp before rclone runs. It connects read-only and
+// uses the sqlite online backup API, which takes a single read transaction —
+// WAL-mode writers keep running, so the gateway is never blocked. Databases
+// that cannot be snapshotted are skipped with a warning: rclone then copies
+// their live files as-is (the pre-fix behaviour) instead of failing the job.
+const sqliteSnapshotScript = `import os, sqlite3
+root, out = "/data", "/backup-tmp"
+skipped = 0
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".git", "tmp")]
+    for fn in filenames:
+        if not (fn.endswith(".sqlite") or fn.endswith(".db")):
+            continue
+        if fn.endswith(("-wal", "-shm", "-journal")) or ".lock" in fn:
+            continue
+        src = os.path.join(dirpath, fn)
+        rel = os.path.relpath(src, root)
+        dst = os.path.join(out, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            s = sqlite3.connect("file:" + src + "?mode=ro", uri=True, timeout=30)
+            d = sqlite3.connect(dst)
+            s.backup(d)
+            ok = d.execute("PRAGMA integrity_check").fetchone()[0]
+            d.close()
+            s.close()
+            if ok != "ok":
+                raise RuntimeError("integrity_check: " + ok)
+            print("sqlite-snapshot: " + rel)
+        except Exception as e:
+            skipped += 1
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            print("sqlite-snapshot: WARN " + rel + ": " + str(e) + " (live file will be copied)", flush=True)
+print("sqlite-snapshot: done, " + str(skipped) + " skipped", flush=True)
+`
+
 // s3Credentials holds the S3 credential values read from a Secret
 type s3Credentials struct {
 	Bucket   string
@@ -472,7 +512,15 @@ func buildBackupCronJob(
 			` && S3="%s"`+
 			// Step 1: incremental sync to fixed "latest" path
 			` && echo "Step 1: incremental sync to latest"`+
-			` && rclone sync /data/ "${S3}/latest" $R --skip-links --transfers=8 --checkers=16 -v`+
+			// Live -wal/-shm/-journal files are excluded: the sqlite-snapshot
+			// init container already captured their content consistently.
+			` && rclone sync /data/ "${S3}/latest" $R --skip-links --exclude "**-wal" --exclude "**-shm" --exclude "**-journal" --transfers=8 --checkers=16 -v`+
+			// Drop stale hot files left in the remote by older backup runs —
+			// restoring them next to a fresh db would corrupt it on open.
+			` && rclone delete "${S3}/latest" $R --include "**-wal" --include "**-shm" --include "**-journal"`+
+			// Overlay the consistent sqlite copies, then snapshot.
+			` && echo "Step 1b: overlay consistent sqlite snapshots"`+
+			` && rclone copy /backup-tmp/ "${S3}/latest" $R --transfers=8 --checkers=16`+
 			// Step 2: daily snapshot (copy latest to snapshots/YYYY-MM-DD)
 			` && TODAY=$(date -u +%%Y-%%m-%%d)`+
 			` && echo "Step 2: snapshot ${TODAY}"`+
@@ -552,6 +600,31 @@ func buildBackupCronJob(
 									},
 								},
 							},
+							InitContainers: []corev1.Container{
+								{
+									// Runs before rclone so the sync never uploads live
+									// -wal/-shm/-journal files (md5 "corrupted on
+									// transfer" job failures). Reuses the instance
+									// image: it already carries python3 and is cached
+									// on the node the pod affinity pins us to.
+									Name:            "sqlite-snapshot",
+									Image:           resources.GetImage(instance),
+									ImagePullPolicy: corev1.PullIfNotPresent,
+									Command:         []string{"python3", "-c", sqliteSnapshotScript},
+									VolumeMounts: []corev1.VolumeMount{
+										{
+											Name:      "data",
+											MountPath: "/data",
+										},
+										{
+											Name:      "backup-tmp",
+											MountPath: "/backup-tmp",
+										},
+									},
+									TerminationMessagePath:   "/dev/termination-log",
+									TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+								},
+							},
 							Containers: []corev1.Container{
 								{
 									Name:            "rclone",
@@ -563,6 +636,11 @@ func buildBackupCronJob(
 										{
 											Name:      "data",
 											MountPath: "/data",
+										},
+										{
+											Name:      "backup-tmp",
+											MountPath: "/backup-tmp",
+											ReadOnly:  true,
 										},
 									},
 									TerminationMessagePath:   "/dev/termination-log",
@@ -576,6 +654,12 @@ func buildBackupCronJob(
 										PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 											ClaimName: pvcName,
 										},
+									},
+								},
+								{
+									Name: "backup-tmp",
+									VolumeSource: corev1.VolumeSource{
+										EmptyDir: &corev1.EmptyDirVolumeSource{},
 									},
 								},
 							},
