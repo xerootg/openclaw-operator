@@ -60,7 +60,7 @@ const (
 // uses the sqlite online backup API, which takes a single read transaction —
 // WAL-mode writers keep running, so the gateway is never blocked. Databases
 // that cannot be snapshotted are skipped with a warning: rclone then copies
-// their live files as-is (the pre-fix behaviour) instead of failing the job.
+// their live files as-is (the pre-fix behavior) instead of failing the job.
 const sqliteSnapshotScript = `import os, sqlite3
 root, out = "/data", "/backup-tmp"
 skipped = 0
