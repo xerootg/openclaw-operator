@@ -572,6 +572,9 @@ func buildBackupCronJob(
 							ServiceAccountName:            instance.Spec.Backup.ServiceAccountName,
 							NodeSelector:                  instance.Spec.Availability.NodeSelector,
 							Tolerations:                   instance.Spec.Availability.Tolerations,
+							// The sqlite-snapshot init container reuses the instance
+							// image, which may live in a private registry.
+							ImagePullSecrets: instance.Spec.Image.PullSecrets,
 							// Match the StatefulSet pod security context. The PVC must
 							// NOT be mounted read-only so that Kubernetes can apply
 							// fsGroup ownership (chown to GID 1000) on mount. Without
