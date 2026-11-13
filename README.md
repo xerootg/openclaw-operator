@@ -462,6 +462,7 @@ When enabled, the operator:
 - Injects a [ttyd](https://github.com/tsl0922/ttyd) sidecar container on port 7681
 - Mounts the instance data volume at `/home/openclaw/.openclaw` so you can inspect config, logs, and data files
 - Adds the web terminal port to the Service and NetworkPolicy for external access
+- Leaves the port out of the NetworkPolicy's application rules when the instance carries the annotation `openclaw.rocks/web-terminal-ingress: explicit`. The allowed namespaces and CIDRs then cannot reach the terminal; grant the peers that should (for example an authenticating ingress controller) with a NetworkPolicy of your own
 - Supports basic auth via a Secret with `username` and `password` keys
 - Supports read-only mode (`readOnly: true`) for production environments where shell input should be disabled
 

@@ -11636,6 +11636,56 @@ func TestBuildNetworkPolicy_WebTerminalIngressPort(t *testing.T) {
 	}
 }
 
+func TestBuildNetworkPolicy_WebTerminalIngressExplicit(t *testing.T) {
+	instance := newTestInstance("np-web-terminal-explicit")
+	instance.Spec.WebTerminal.Enabled = true
+	instance.Spec.Security.NetworkPolicy.AllowedIngressNamespaces = []string{"monitoring"}
+	instance.Spec.Security.NetworkPolicy.AllowedIngressCIDRs = []string{"192.168.0.0/16"}
+	instance.Annotations = map[string]string{AnnotationWebTerminalIngress: WebTerminalIngressExplicit}
+
+	np := BuildNetworkPolicy(instance)
+
+	// Same namespace, the allowed namespace and the allowed CIDR each get a
+	// rule; none of them may carry the web terminal port.
+	if len(np.Spec.Ingress) < 3 {
+		t.Fatalf("expected at least 3 ingress rules, got %d", len(np.Spec.Ingress))
+	}
+	for i, rule := range np.Spec.Ingress {
+		for _, p := range rule.Ports {
+			if p.Port != nil && p.Port.IntValue() == WebTerminalPort {
+				t.Errorf("ingress rule %d admits the web terminal port despite %s=%s",
+					i, AnnotationWebTerminalIngress, WebTerminalIngressExplicit)
+			}
+		}
+	}
+
+	// The Service keeps the port, so a user-owned NetworkPolicy plus a route
+	// to the Service is all it takes to expose the terminal deliberately.
+	svc := BuildService(instance)
+	assertServicePort(t, svc.Spec.Ports, "web-terminal", int32(WebTerminalPort))
+}
+
+func TestBuildNetworkPolicy_WebTerminalIngressUnknownValueKeepsDefault(t *testing.T) {
+	instance := newTestInstance("np-web-terminal-unknown")
+	instance.Spec.WebTerminal.Enabled = true
+	instance.Annotations = map[string]string{AnnotationWebTerminalIngress: "something-else"}
+
+	np := BuildNetworkPolicy(instance)
+
+	if len(np.Spec.Ingress) == 0 {
+		t.Fatal("expected at least one ingress rule")
+	}
+	found := false
+	for _, p := range np.Spec.Ingress[0].Ports {
+		if p.Port != nil && p.Port.IntValue() == WebTerminalPort {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("web terminal port should stay in the application rules for an unrecognized annotation value")
+	}
+}
+
 func TestBuildNetworkPolicy_ChromiumIngressAndEgress(t *testing.T) {
 	instance := newTestInstance("np-chromium")
 	instance.Spec.Chromium.Enabled = true

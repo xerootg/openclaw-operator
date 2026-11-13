@@ -25,6 +25,27 @@ import (
 	openclawv1alpha1 "github.com/paperclipinc/openclaw-operator/api/v1alpha1"
 )
 
+const (
+	// AnnotationWebTerminalIngress on an OpenClawInstance selects how the web
+	// terminal port is admitted by the instance NetworkPolicy. Unset, the port
+	// is part of the application ingress rules, so every allowed namespace and
+	// CIDR reaches the terminal.
+	AnnotationWebTerminalIngress = "openclaw.rocks/web-terminal-ingress"
+
+	// WebTerminalIngressExplicit keeps the web terminal port out of the
+	// application ingress rules. The terminal is a shell into the pod, so the
+	// peers that may reach it (an authenticating ingress controller, say) are
+	// then granted by a separate NetworkPolicy the user owns.
+	WebTerminalIngressExplicit = "explicit"
+)
+
+// webTerminalInApplicationIngress reports whether the application ingress
+// rules should include the web terminal port.
+func webTerminalInApplicationIngress(instance *openclawv1alpha1.OpenClawInstance) bool {
+	return instance.Spec.WebTerminal.Enabled &&
+		instance.Annotations[AnnotationWebTerminalIngress] != WebTerminalIngressExplicit
+}
+
 // BuildNetworkPolicy creates a NetworkPolicy for the OpenClawInstance
 // This implements a default-deny with selective allowlist approach
 func BuildNetworkPolicy(instance *openclawv1alpha1.OpenClawInstance) *networkingv1.NetworkPolicy {
@@ -100,7 +121,7 @@ func networkPolicyIngressPorts(instance *openclawv1alpha1.OpenClawInstance) []ne
 		},
 	}
 
-	if instance.Spec.WebTerminal.Enabled {
+	if webTerminalInApplicationIngress(instance) {
 		ports = append(ports, networkingv1.NetworkPolicyPort{
 			Protocol: Ptr(corev1.ProtocolTCP),
 			Port:     Ptr(intstr.FromInt32(int32(WebTerminalPort))),
